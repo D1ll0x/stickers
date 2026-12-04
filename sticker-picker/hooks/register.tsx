@@ -97,7 +97,7 @@ const SYN: Record<string, string[]> = {
   dead: ['dead', 'dying', 'laugh', 'rip'], dying: ['dying', 'dead', 'laugh'], funny: ['laugh', 'funny'],
   ty: ['thank'], thx: ['thank'], thanks: ['thank'], tysm: ['thank'],
   gn: ['night', 'bedtime', 'sleep'], night: ['night', 'bedtime', 'sleep'], gm: ['morning', 'coffee'], morning: ['morning', 'coffee'],
-  hi: ['hi', 'hello', 'howdy', 'wave'], hey: ['hi', 'hello'], hello: ['hi', 'hello'], yo: ['hi', 'hello'], sup: ['hi', 'hello'],
+  hi: ['hi', 'hello', 'howdy'], hey: ['hi', 'hello'], hello: ['hi', 'hello'], yo: ['hi', 'hello'], sup: ['hi', 'hello'],
   bye: ['bye', 'leaving', 'peace', 'later', 'exit'], cya: ['bye', 'later'], leaving: ['leaving', 'out', 'exit', 'bye'],
   omg: ['omg', 'shock', 'gasp', 'no way'], wtf: ['what', 'shock', 'bruh'], wth: ['what', 'shock'], wow: ['wow', 'amazed', 'shock', 'impressed'],
   mad: ['angry', 'mad', 'furious', 'rage'], angry: ['angry', 'mad', 'furious', 'rage'], pissed: ['angry', 'furious'], ugh: ['annoyed', 'ugh', 'grumpy'],
@@ -117,7 +117,7 @@ const SYN: Record<string, string[]> = {
   sus: ['sus', 'suspicious', 'side eye', 'skeptical'], cringe: ['cringe', 'awkward', 'yikes'], awkward: ['awkward', 'cringe'],
   gross: ['gross', 'ew', 'disgust', 'stink'], ew: ['ew', 'gross', 'disgust'], eww: ['ew', 'gross', 'disgust'],
   nervous: ['nervous', 'awkward', 'uneasy'], scared: ['scared', 'dread', 'panic', 'oh no', 'horror'], creepy: ['creepy', 'cursed', 'uncanny'],
-  bruh: ['bruh', 'really', 'serious', 'disbelief'], smh: ['facepalm', 'disappointed'], facepalm: ['facepalm'],
+  bruh: ['bruh', 'disbelief', 'unimpressed'], smh: ['facepalm', 'disappointed'], facepalm: ['facepalm'],
   cat: ['cat', 'kitten'], cats: ['cat', 'kitten'], dog: ['dog', 'pup'], dogs: ['dog', 'pup'],
   gaming: ['gaming', 'game'], game: ['gaming', 'game'], gym: ['gym', 'flex', 'strong'], work: ['work', 'grind', 'busy', 'coding'],
   hype: ['hype', 'let s go', 'excited'], letsgo: ['let s go', 'hype'], party: ['party', 'celebrat'], bday: ['birthday'], birthday: ['birthday'],
@@ -127,7 +127,7 @@ const SYN: Record<string, string[]> = {
   liar: ['lying', 'lie', 'cap'], cap: ['cap', 'lie', 'lying'], roast: ['roast', 'laughing at'],
 }
 // Little words that don't say anything about the sticker.
-const STOP = new Set(['a', 'an', 'the', 'i', 'im', 'me', 'my', 'is', 'to', 'so', 'and', 'of', 'u', 'it', 'that', 'this', 'with', 'for', 'when', 'like'])
+const STOP = new Set(['a', 'an', 'the', 'i', 'im', 'me', 'my', 'is', 'to', 'so', 'and', 'of', 'u', 'you', 'ur', 'it', 'that', 'this', 'with', 'for', 'when', 'like'])
 
 type Indexed = { s: Sticker; i: number; blob: boolean; mood: string; fields: [string[], number][] }
 let index: Indexed[] = []
@@ -166,39 +166,51 @@ function oneOff(a: string, b: string): boolean {
   return diff + (a.length - i) + (b.length - j) <= 1
 }
 
-// How well one typed word fits one word of a description: whole word, start of a word, a typo, inside a word.
-function fit(tok: string, w: string): number {
+// How loosely a typed word may match. Each word uses the strictest level anything matches at,
+// so "lol" finds laughing stickers and never lollipop, and "money" never finds monkey;
+// only a word nothing matches whole falls back to word starts, then to typos.
+const EXACT = 3, PREFIX = 2, FUZZY = 1
+
+// How well one typed word fits one word of a description at a given looseness.
+function fit(tok: string, w: string, level: number): number {
   if (w === tok) return 3
-  if (tok.length >= 3 && w.startsWith(tok)) return 2.2
-  if (tok.length >= 4 && w.length >= 4 && oneOff(tok, w)) return 1.6
-  if (tok.length >= 4 && w.includes(tok)) return 1.2
+  if (level <= PREFIX && tok.length >= 3 && w.startsWith(tok)) return 2.2
+  if (level <= FUZZY && tok.length >= 4 && w.length >= 4 && oneOff(tok, w)) return 1.6
   return 0
 }
 
-function fieldFit(variant: string, ws: string[]): number {
+function fieldFit(variant: string, ws: string[], level: number): number {
   // A phrase like "hold up" needs each of its words somewhere in the field.
   let worst = Infinity
   for (const part of variant.split(' ')) {
     let best = 0
-    for (const w of ws) { const f = fit(part, w); if (f > best) best = f; if (best === 3) break }
+    for (const w of ws) { const f = fit(part, w, level); if (f > best) best = f; if (best === 3) break }
     if (!best) return 0
     worst = Math.min(worst, best)
   }
   return worst
 }
 
-function tokenScore(x: Indexed, tok: string): number {
-  const variants: [string, number][] = [[tok, 1], ...(SYN[tok] ?? []).map(v => [v, 0.85] as [string, number])]
-  if (tok.length > 3 && tok.endsWith('s')) variants.push([tok.slice(0, -1), 0.95])
-  if (tok.length > 4 && tok.endsWith('ing')) variants.push([tok.slice(0, -3), 0.9])
+function tokenScore(x: Indexed, tok: string, level: number): number {
+  const variants: [string, number, boolean][] = [[tok, 1, true], ...(SYN[tok] ?? []).map(v => [v, 0.8, false] as [string, number, boolean])]
+  if (tok.length > 3 && tok.endsWith('s')) variants.push([tok.slice(0, -1), 0.95, true])
+  if (tok.length > 4 && tok.endsWith('ing')) variants.push([tok.slice(0, -3), 0.9, true])
   let best = 0
-  for (const [v, mult] of variants) {
-    for (const [ws, weight] of x.fields) {
-      const f = fieldFit(v, ws) * weight * mult
+  for (const [v, mult, own] of variants) {
+    x.fields.forEach(([ws, weight], fi) => {
+      // Shorthand stands for a feeling, so it only counts in the name, the "when" part and the mood,
+      // not in the picture's description, where words like "serious" mean something else.
+      if (!own && fi === 3) return
+      const f = fieldFit(v, ws, level) * weight * mult
       if (f > best) best = f
-    }
+    })
   }
   return best
+}
+
+function levelFor(tok: string): number {
+  for (const level of [EXACT, PREFIX, FUZZY]) if (index.some(x => tokenScore(x, tok, level) > 0)) return level
+  return FUZZY
 }
 
 let lastQuery = ''
@@ -210,9 +222,10 @@ function search(q: string): { list: Sticker[]; loose: boolean } {
   if (kept.length) toks = kept
   if (!toks.length) return { list: [], loose: false }
   const need = toks.length <= 2 ? toks.length : toks.length - 1
+  const levels = toks.map(levelFor)
   const scored = index.map(x => {
     let hit = 0, sum = 0
-    for (const t of toks) { const sc = tokenScore(x, t); if (sc > 0) { hit++; sum += sc } }
+    toks.forEach((t, k) => { const sc = tokenScore(x, t, levels[k] ?? FUZZY); if (sc > 0) { hit++; sum += sc } })
     return { x, hit, sum }
   }).filter(r => r.hit > 0)
   scored.sort((a, b) => b.hit - a.hit || b.sum - a.sum || a.x.i - b.x.i)
@@ -340,18 +353,18 @@ export const register: Register = on => {
           <Button key="recent" label="Recent"
             {...(recentMode && !searching ? { variant: 'primary' } : { dimColor: true })}
             onPress={() => { recentMode = true; query = ''; page = 0; redraw() }} />
-          <Button key="type-blob" label={showBlob ? '✓ Hamsters' : 'Hamsters'}
-            {...(showBlob ? { variant: 'secondary' } : { dimColor: true })}
+          <Button key="type-blob" label="Hamsters"
+            {...(showBlob ? { variant: 'primary' } : { dimColor: true })}
             onPress={() => toggleType('blob')} />
-          <Button key="type-meme" label={showMeme ? '✓ Memes' : 'Memes'}
-            {...(showMeme ? { variant: 'secondary' } : { dimColor: true })}
+          <Button key="type-meme" label="Memes"
+            {...(showMeme ? { variant: 'primary' } : { dimColor: true })}
             onPress={() => toggleType('meme')} />
         </Box>
         <Box flexDirection="row" flexWrap="wrap" gap={1}>
           {[['all', 'All'] as [string, string], ...chips.map(([id, label]) => [id, label] as [string, string])].map(([id, label]) => {
-            const on = !searching && !recentMode && mood === id
-            return <Button key={`mood-${id}`} label={label} dimColor={!on}
-              {...(on ? { variant: 'secondary' } : {})}
+            const active = !searching && !recentMode && mood === id
+            return <Button key={`mood-${id}`} label={label} dimColor={!active}
+              {...(active ? { variant: 'secondary' } : {})}
               onPress={() => pickMood(id)} />
           })}
         </Box>
