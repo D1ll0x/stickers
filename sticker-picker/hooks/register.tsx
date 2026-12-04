@@ -6,81 +6,46 @@ const MAX_COLS = 4
 const CELL_COLS = 20
 const colsFor = (width?: number) =>
   width ? Math.max(1, Math.min(MAX_COLS, Math.floor(width / CELL_COLS))) : MAX_COLS
-const WIN = 12
+// Rows drawn per page. Every sticker on the page gets its picture, so nothing goes blank,
+// and the pane never holds more than a page of pictures, so it stays quick.
+const PAGE_ROWS = 6
 const SIZE = 100
-const BLANK = `<svg xmlns="http://www.w3.org/2000/svg" width="${SIZE}" height="${SIZE}"></svg>`
-let firstRow = 0
 let pending: string | null = null
 const sentWith = new Map<string, string>()
-let rowCount = 0
-const GROUPS: { id: string; label: string; cats: [string, string][] }[] = [
-  { id: 'hamsters', label: 'Hamsters', cats: [
-    ['Blob: greetings', 'Greetings'],
-    ['Blob: happy', 'Happy'],
-    ['Blob: laughing', 'Laughing'],
-    ['Blob: love', 'Love'],
-    ['Blob: good', 'Good'],
-    ['Blob: smart', 'Smart'],
-    ['Blob: working', 'Working'],
-    ['Blob: chill', 'Chill'],
-    ['Blob: silly', 'Silly'],
-    ['Blob: smug', 'Smug'],
-    ['Blob: sus', 'Sus'],
-    ['Blob: drama', 'Drama'],
-    ['Blob: unimpressed', 'Unimpressed'],
-    ['Blob: confused', 'Confused'],
-    ['Blob: shocked', 'Shocked'],
-    ['Blob: unhinged', 'Unhinged'],
-    ['Blob: cringe', 'Cringe'],
-    ['Blob: tired', 'Tired'],
-    ['Blob: sad', 'Sad'],
-    ['Blob: crying', 'Crying'],
-    ['Blob: please', 'Please'],
-    ['Blob: angry', 'Angry'],
-    ['Blob: bad', 'Bad'],
-    ['Blob: stop', 'Stop'],
-    ['Blob: attempt', 'Attempt'],
-    ['Blob: food', 'Food'],
-    ['Blob: costumes', 'Costumes'],
-  ] },
-  { id: 'memes', label: 'Memes', cats: [
-    ['Meme: greetings', 'Greetings'],
-    ['Meme: happy', 'Happy'],
-    ['Meme: laughing', 'Laughing'],
-    ['Meme: love', 'Love'],
-    ['Meme: good', 'Good'],
-    ['Meme: smart', 'Smart'],
-    ['Meme: working', 'Working'],
-    ['Meme: chill', 'Chill'],
-    ['Meme: silly', 'Silly'],
-    ['Meme: smug', 'Smug'],
-    ['Meme: sus', 'Sus'],
-    ['Meme: drama', 'Drama'],
-    ['Meme: unimpressed', 'Unimpressed'],
-    ['Meme: confused', 'Confused'],
-    ['Meme: shocked', 'Shocked'],
-    ['Meme: unhinged', 'Unhinged'],
-    ['Meme: cringe', 'Cringe'],
-    ['Meme: tired', 'Tired'],
-    ['Meme: sad', 'Sad'],
-    ['Meme: crying', 'Crying'],
-    ['Meme: please', 'Please'],
-    ['Meme: angry', 'Angry'],
-    ['Meme: bad', 'Bad'],
-    ['Meme: stop', 'Stop'],
-    ['Meme: attempt', 'Attempt'],
-  ] },
+
+// The catalog's 50-odd categories folded into a handful of moods, shared by hamsters and memes.
+const MOODS: [string, string, string[]][] = [
+  ['hi', 'Hi / bye', ['greetings']],
+  ['happy', 'Happy', ['happy', 'good']],
+  ['lol', 'LOL', ['laughing', 'silly', 'attempt']],
+  ['love', 'Love', ['love', 'please']],
+  ['chill', 'Chill', ['chill', 'working', 'smart']],
+  ['smug', 'Smug', ['smug']],
+  ['sus', 'Sus', ['sus', 'drama']],
+  ['shock', 'Shocked', ['shocked']],
+  ['unhinged', 'Unhinged', ['unhinged']],
+  ['huh', 'Huh?', ['confused', 'unimpressed']],
+  ['cringe', 'Cringe', ['cringe', 'bad']],
+  ['tired', 'Tired', ['tired']],
+  ['sad', 'Sad', ['sad', 'crying']],
+  ['angry', 'Angry / no', ['angry', 'stop']],
+  ['food', 'Food', ['food']],
+  ['fits', 'Costumes', ['costumes']],
 ]
-const TABS: [string, string][] = [['recent', 'Recent'], ...GROUPS.map(g => [g.id, g.label] as [string, string])]
-let group = 'hamsters'
-const groupOf = (c: string) => (c.startsWith('Blob') ? 'hamsters' : 'memes')
-const shortCat = new Map(GROUPS.flatMap(g => g.cats))
+const moodOfCat = new Map(MOODS.flatMap(([id, , cats]) => cats.map(c => [c, id] as [string, string])))
+const moodLabel = new Map(MOODS.map(([id, label]) => [id, label]))
+const isBlob = (c: string) => c.startsWith('Blob')
+const moodOf = (c: string) => moodOfCat.get(c.replace(/^.*?:\s*/, '').trim()) ?? 'chill'
 
 type Sticker = { file: string; name: string; desc: string; cat: string }
 
 let all: Sticker[] = []
 let query = ''
-let cat = 'all'
+let mood = 'all'
+let recentMode = false
+let showBlob = true
+let showMeme = true
+let page = 0
 const thumbs = new Map<string, string>()
 let loadError = ''
 
@@ -100,119 +65,183 @@ async function loadThumbs($: any) {
   } catch {}
 }
 
-// Recently sent stickers, newest first, kept across sessions in $.store.
+// Recently sent stickers, newest first, and the hamster/meme toggles, kept across sessions in $.store.
 const RECENT_KEY = 'recent'
+const TYPES_KEY = 'types'
 const RECENT_MAX = 32
 let recent: string[] = []
-let recentLoaded = false
+let prefsLoaded = false
 
-async function loadRecent($: any) {
-  if (recentLoaded) return
+async function loadPrefs($: any) {
+  if (prefsLoaded) return
   try {
     const v = await $.store.get(RECENT_KEY)
     recent = Array.isArray(v) ? v.filter((f: unknown): f is string => typeof f === 'string') : []
   } catch { recent = [] }
-  recentLoaded = true
+  try {
+    const t = await $.store.get(TYPES_KEY)
+    if (t && typeof t === 'object' && (t.blob || t.meme)) { showBlob = !!t.blob; showMeme = !!t.meme }
+  } catch {}
+  prefsLoaded = true
 }
 
 async function remember($: any, file: string) {
-  await loadRecent($)
+  await loadPrefs($)
   recent = [file, ...recent.filter(f => f !== file)].slice(0, RECENT_MAX)
   try { await $.store.set(RECENT_KEY, recent) } catch {}
 }
 
-// Shorthand people type, mapped to words the descriptions actually use.
+// Shorthand and feelings people type, mapped to words the descriptions actually use.
 const SYN: Record<string, string[]> = {
-  lol: ['laugh', 'lol', 'funny'], lmao: ['laugh', 'lmao'], lmfao: ['laugh'], haha: ['laugh'], xd: ['laugh'],
+  lol: ['laugh', 'funny', 'lol', 'lmao'], lmao: ['laugh', 'lmao', 'lol'], lmfao: ['laugh', 'lmao'], haha: ['laugh'], xd: ['laugh'],
+  dead: ['dead', 'dying', 'laugh', 'rip'], dying: ['dying', 'dead', 'laugh'], funny: ['laugh', 'funny'],
   ty: ['thank'], thx: ['thank'], thanks: ['thank'], tysm: ['thank'],
-  gn: ['good night', 'bedtime', 'sleep'], night: ['night', 'bedtime', 'sleep'], gm: ['morning', 'coffee'],
-  hi: ['hi', 'hello', 'howdy'], hey: ['hi', 'hello'], hello: ['hi', 'hello'], yo: ['hi', 'hello'],
-  bye: ['bye', 'leaving', 'peace out', 'later', 'exit'], cya: ['bye', 'later'],
-  omg: ['omg', 'shock', 'gasp', 'no way'], wtf: ['what', 'shock', 'bruh'], wth: ['what', 'shock'],
-  mad: ['angry', 'mad', 'furious', 'rage'], angry: ['angry', 'mad', 'furious', 'rage'],
-  ily: ['love', 'kiss', 'heart'], love: ['love', 'heart', 'kiss'], kiss: ['kiss', 'mwah'],
-  cry: ['cry', 'tears', 'sob'], sad: ['sad', 'cry', 'tears'],
-  idk: ['idk', 'no idea', 'clueless', 'confused'], huh: ['huh', 'confused'],
-  yes: ['yes', 'approv', 'agree', 'thumbs'], ok: ['ok', 'got it', 'done', 'approv'], nice: ['nice', 'approv', 'cool'],
-  no: ['nope', 'stop', 'no'], stop: ['stop', 'enough', 'hold up'], wait: ['wait', 'hold up', 'hold on'],
-  sleep: ['sleep', 'tired', 'bed', 'nap'], tired: ['tired', 'exhausted', 'sleep'],
-  hungry: ['hungry', 'eat', 'food', 'starving'], food: ['food', 'eat', 'snack', 'hungry'],
-  money: ['money', 'cash', 'rich', 'paid'], rich: ['rich', 'money'],
-  sus: ['sus', 'suspicious', 'side eye', 'skeptical'], cringe: ['cringe', 'awkward', 'yikes'],
-  bruh: ['bruh', 'really', 'serious'], cat: ['cat', 'kitten'], dog: ['dog', 'pup'],
-  gaming: ['gaming', 'game'], game: ['gaming', 'game'], hype: ['hype', 'let s go', 'excited'],
-  scared: ['scared', 'dread', 'panic', 'oh no'], happy: ['happy', 'joy', 'yay'],
+  gn: ['night', 'bedtime', 'sleep'], night: ['night', 'bedtime', 'sleep'], gm: ['morning', 'coffee'], morning: ['morning', 'coffee'],
+  hi: ['hi', 'hello', 'howdy', 'wave'], hey: ['hi', 'hello'], hello: ['hi', 'hello'], yo: ['hi', 'hello'], sup: ['hi', 'hello'],
+  bye: ['bye', 'leaving', 'peace', 'later', 'exit'], cya: ['bye', 'later'], leaving: ['leaving', 'out', 'exit', 'bye'],
+  omg: ['omg', 'shock', 'gasp', 'no way'], wtf: ['what', 'shock', 'bruh'], wth: ['what', 'shock'], wow: ['wow', 'amazed', 'shock', 'impressed'],
+  mad: ['angry', 'mad', 'furious', 'rage'], angry: ['angry', 'mad', 'furious', 'rage'], pissed: ['angry', 'furious'], ugh: ['annoyed', 'ugh', 'grumpy'],
+  ily: ['love', 'kiss', 'heart'], love: ['love', 'heart', 'kiss'], kiss: ['kiss', 'mwah'], hug: ['hug', 'comfort'], miss: ['missing', 'lonely', 'love'],
+  cute: ['cute', 'aww', 'wholesome'], aww: ['aww', 'cute', 'wholesome'], shy: ['shy', 'blush', 'flustered'], flirt: ['flirty', 'flirt', 'kiss'],
+  cry: ['cry', 'tears', 'sob'], crying: ['cry', 'tears', 'sob'], sad: ['sad', 'cry', 'tears'], sorry: ['sorry', 'please', 'puppy'],
+  idk: ['idk', 'no idea', 'clueless', 'confused'], huh: ['huh', 'confused'], what: ['what', 'huh', 'confused'], hmm: ['hmm', 'thinking', 'pondering'],
+  think: ['thinking', 'pondering', 'hmm'], thinking: ['thinking', 'pondering', 'hmm'],
+  yes: ['yes', 'approv', 'agree', 'thumbs'], yay: ['yay', 'celebrat', 'happy'], ok: ['ok', 'got it', 'done', 'approv'], okay: ['ok', 'got it'],
+  nice: ['nice', 'approv', 'cool'], good: ['good', 'nice', 'approv'], cool: ['cool', 'sunglasses', 'unbothered'],
+  no: ['nope', 'stop', 'no'], nope: ['nope', 'no', 'out'], stop: ['stop', 'enough', 'hold up'], wait: ['wait', 'hold up', 'hold on'],
+  pls: ['please', 'pleading', 'begging'], please: ['please', 'pleading', 'begging'],
+  sleep: ['sleep', 'tired', 'bed', 'nap'], sleepy: ['sleep', 'tired', 'bed'], tired: ['tired', 'exhausted', 'sleep'], bored: ['bored', 'blank', 'meh'],
+  hungry: ['hungry', 'eat', 'food', 'starving'], food: ['food', 'eat', 'snack', 'hungry'], eat: ['eat', 'food', 'snack'],
+  drink: ['drink', 'beer', 'soda', 'coffee'], drunk: ['beer', 'drink'],
+  money: ['money', 'cash', 'rich', 'paid'], rich: ['rich', 'money'], broke: ['broke', 'job', 'money'],
+  sus: ['sus', 'suspicious', 'side eye', 'skeptical'], cringe: ['cringe', 'awkward', 'yikes'], awkward: ['awkward', 'cringe'],
+  gross: ['gross', 'ew', 'disgust', 'stink'], ew: ['ew', 'gross', 'disgust'], eww: ['ew', 'gross', 'disgust'],
+  nervous: ['nervous', 'awkward', 'uneasy'], scared: ['scared', 'dread', 'panic', 'oh no', 'horror'], creepy: ['creepy', 'cursed', 'uncanny'],
+  bruh: ['bruh', 'really', 'serious', 'disbelief'], smh: ['facepalm', 'disappointed'], facepalm: ['facepalm'],
+  cat: ['cat', 'kitten'], cats: ['cat', 'kitten'], dog: ['dog', 'pup'], dogs: ['dog', 'pup'],
+  gaming: ['gaming', 'game'], game: ['gaming', 'game'], gym: ['gym', 'flex', 'strong'], work: ['work', 'grind', 'busy', 'coding'],
+  hype: ['hype', 'let s go', 'excited'], letsgo: ['let s go', 'hype'], party: ['party', 'celebrat'], bday: ['birthday'], birthday: ['birthday'],
+  xmas: ['christmas'], christmas: ['christmas', 'santa'], halloween: ['halloween', 'spooky'],
+  happy: ['happy', 'joy', 'yay'], proud: ['proud', 'emotional'], smug: ['smug', 'heh'], chill: ['chill', 'relax', 'unbothered'],
+  crazy: ['unhinged', 'insane', 'losing'], chaos: ['chaos', 'fire', 'panic'], fine: ['fine', 'this is fine'],
+  liar: ['lying', 'lie', 'cap'], cap: ['cap', 'lie', 'lying'], roast: ['roast', 'laughing at'],
 }
+// Little words that don't say anything about the sticker.
+const STOP = new Set(['a', 'an', 'the', 'i', 'im', 'me', 'my', 'is', 'to', 'so', 'and', 'of', 'u', 'it', 'that', 'this', 'with', 'for', 'when', 'like'])
 
-type Indexed = { s: Sticker; name: string; when: string; look: string; cat: string }
+type Indexed = { s: Sticker; i: number; blob: boolean; mood: string; fields: [string[], number][] }
 let index: Indexed[] = []
-const norm = (t: string) => ' ' + t.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim() + ' '
+const words = (t: string) => t.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().split(' ').filter(Boolean)
 
 function buildIndex() {
-  index = all.map(s => {
+  index = all.map((s, i) => {
     const cut = s.desc.lastIndexOf(';')
+    const look = cut >= 0 ? s.desc.slice(0, cut) : s.desc
+    const when = cut >= 0 ? s.desc.slice(cut + 1) : ''
+    const blob = isBlob(s.cat)
+    const m = moodOf(s.cat)
     return {
-      s,
-      name: norm(s.name),
-      when: norm(cut >= 0 ? s.desc.slice(cut + 1) : ''),
-      look: norm(cut >= 0 ? s.desc.slice(0, cut) : s.desc),
-      cat: norm(`${shortCat.get(s.cat) ?? s.cat} ${groupOf(s.cat) === 'hamsters' ? 'hamster blob' : 'meme'}`),
+      s, i, blob, mood: m,
+      fields: [
+        [words(s.name), 4],
+        [words(when), 3],
+        [words(`${moodLabel.get(m) ?? ''} ${s.cat.replace(/^.*?:/, '')} ${blob ? 'hamster blob' : 'meme'}`), 2.5],
+        [words(look), 1.5],
+      ],
     }
   })
 }
 
-// Each typed word, plus plural/-ing trims and shorthand, as " word" (matches at a word start).
-function variants(tok: string): string[] {
-  const out = new Set([tok, ...(SYN[tok] ?? [])])
-  if (tok.length > 3 && tok.endsWith('s')) out.add(tok.slice(0, -1))
-  if (tok.length > 4 && tok.endsWith('ing')) out.add(tok.slice(0, -3))
-  return [...out].map(v => norm(v).trimEnd()).filter(v => v.length > 1)
-}
-
-// Every word typed has to land somewhere; name hits rank above mood words, mood above looks.
-function score(x: Indexed, toks: string[][]): number {
-  let total = 0
-  for (const alts of toks) {
-    let best = 0
-    for (const raw of alts) {
-      // Short words (lol, ty, gn) only count as whole words, so lol isn't lollipop.
-      const a = raw.length <= 4 ? raw + ' ' : raw
-      if (x.name.includes(raw + ' ')) best = Math.max(best, 12)
-      else if (x.name.includes(a)) best = Math.max(best, 8)
-      if (x.when.includes(a)) best = Math.max(best, x.when.includes(a + ' ') ? 7 : 6)
-      if (x.cat.includes(a)) best = Math.max(best, 5)
-      if (x.look.includes(a)) best = Math.max(best, 3)
-    }
-    if (!best) return 0
-    total += best
+// True when a and b differ by at most one letter (added, dropped or swapped).
+function oneOff(a: string, b: string): boolean {
+  if (Math.abs(a.length - b.length) > 1) return false
+  let i = 0, j = 0, diff = 0
+  while (i < a.length && j < b.length) {
+    if (a[i] === b[j]) { i++; j++; continue }
+    if (++diff > 1) return false
+    if (a.length > b.length) i++
+    else if (b.length > a.length) j++
+    else { i++; j++ }
   }
-  return total
+  return diff + (a.length - i) + (b.length - j) <= 1
 }
 
-function matches(): Sticker[] {
+// How well one typed word fits one word of a description: whole word, start of a word, a typo, inside a word.
+function fit(tok: string, w: string): number {
+  if (w === tok) return 3
+  if (tok.length >= 3 && w.startsWith(tok)) return 2.2
+  if (tok.length >= 4 && w.length >= 4 && oneOff(tok, w)) return 1.6
+  if (tok.length >= 4 && w.includes(tok)) return 1.2
+  return 0
+}
+
+function fieldFit(variant: string, ws: string[]): number {
+  // A phrase like "hold up" needs each of its words somewhere in the field.
+  let worst = Infinity
+  for (const part of variant.split(' ')) {
+    let best = 0
+    for (const w of ws) { const f = fit(part, w); if (f > best) best = f; if (best === 3) break }
+    if (!best) return 0
+    worst = Math.min(worst, best)
+  }
+  return worst
+}
+
+function tokenScore(x: Indexed, tok: string): number {
+  const variants: [string, number][] = [[tok, 1], ...(SYN[tok] ?? []).map(v => [v, 0.85] as [string, number])]
+  if (tok.length > 3 && tok.endsWith('s')) variants.push([tok.slice(0, -1), 0.95])
+  if (tok.length > 4 && tok.endsWith('ing')) variants.push([tok.slice(0, -3), 0.9])
+  let best = 0
+  for (const [v, mult] of variants) {
+    for (const [ws, weight] of x.fields) {
+      const f = fieldFit(v, ws) * weight * mult
+      if (f > best) best = f
+    }
+  }
+  return best
+}
+
+let lastQuery = ''
+let lastResult: { list: Sticker[]; loose: boolean } = { list: [], loose: false }
+
+function search(q: string): { list: Sticker[]; loose: boolean } {
+  let toks = words(q)
+  const kept = toks.filter(t => !STOP.has(t))
+  if (kept.length) toks = kept
+  if (!toks.length) return { list: [], loose: false }
+  const need = toks.length <= 2 ? toks.length : toks.length - 1
+  const scored = index.map(x => {
+    let hit = 0, sum = 0
+    for (const t of toks) { const sc = tokenScore(x, t); if (sc > 0) { hit++; sum += sc } }
+    return { x, hit, sum }
+  }).filter(r => r.hit > 0)
+  scored.sort((a, b) => b.hit - a.hit || b.sum - a.sum || a.x.i - b.x.i)
+  const strict = scored.filter(r => r.hit >= need)
+  if (strict.length) return { list: strict.map(r => r.x.s), loose: false }
+  return { list: scored.slice(0, 48).map(r => r.x.s), loose: true }
+}
+
+const typeOk = (x: { blob: boolean }) => (x.blob ? showBlob : showMeme)
+
+function matches(): { list: Sticker[]; loose: boolean } {
   const q = query.trim().toLowerCase()
   if (q) {
     if (index.length !== all.length) buildIndex()
-    const toks = q.split(/\s+/).filter(Boolean).map(variants).filter(v => v.length)
-    if (!toks.length) return []
-    return index
-      .map((x, i) => ({ x, i, sc: score(x, toks) }))
-      .filter(r => r.sc > 0)
-      .sort((a, b) => b.sc - a.sc || a.i - b.i)
-      .map(r => r.x.s)
+    if (q !== lastQuery) { lastResult = search(q); lastQuery = q }
+    return { list: lastResult.list.filter(s => typeOk({ blob: isBlob(s.cat) })), loose: lastResult.loose }
   }
-  if (group === 'recent') {
+  if (recentMode) {
     const byFile = new Map(all.map(s => [s.file, s]))
-    return recent.map(f => byFile.get(f)).filter((s): s is Sticker => !!s)
+    return { list: recent.map(f => byFile.get(f)).filter((s): s is Sticker => !!s), loose: false }
   }
-  return all.filter(s => groupOf(s.cat) === group && (cat === 'all' || s.cat === cat))
+  return { list: index.filter(x => typeOk(x) && (mood === 'all' || x.mood === mood)).map(x => x.s), loose: false }
 }
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await load($)
-    await loadRecent($)
-    if (recent.length > 0) group = 'recent'
+    await loadPrefs($)
+    if (recent.length > 0) recentMode = true
     await $.command.register({ name: 'sticker-picker', description: 'Open the sticker picker' })
     void $.ui.open({ id: PANE, title: 'Stickers' })
     return next(e)
@@ -227,10 +256,12 @@ export const register: Register = on => {
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Text, Button, Input, Svg } = $.ui.resolve(e) as any
     const redraw = () => $.ui.invalidate('ui.render')
+    const toTop = () => { void $.ui.scroll({ in: PANE, to: 'start' }).catch(() => {}) }
 
     if (all.length === 0) await load($)
     if (all.length === 0) return <Text dimColor>Couldn't read your sticker list. {loadError}</Text>
-    await loadRecent($)
+    await loadPrefs($)
+    await loadThumbs($)
 
     // bodyColumns is the pane's own width; viewport.columns is the whole window.
     const paneCols = (e.props as any)?.bodyColumns ?? e.viewport?.columns
@@ -239,9 +270,12 @@ export const register: Register = on => {
     // Stack Send over Add when a cell is too narrow to hold both side by side.
     const stackButtons = paneCols ? paneCols / COLS < 24 : false
     const searching = query.trim() !== ''
-    const shown = matches()
+    const { list: shown, loose } = matches()
 
-    await loadThumbs($)
+    const perPage = COLS * PAGE_ROWS
+    const pages = Math.max(1, Math.ceil(shown.length / perPage))
+    if (page >= pages) page = pages - 1
+    const onPage = shown.slice(page * perPage, page * perPage + perPage)
 
     const send = async (s: Sticker) => {
       await remember($, s.file)
@@ -249,86 +283,93 @@ export const register: Register = on => {
       redraw()
     }
     const add = (s: Sticker) => { pending = s.file; redraw() }
-    const pick = (c: string) => { cat = c; firstRow = 0; redraw() }
-    const setQuery = (v: string) => { query = v; firstRow = 0; redraw() }
+    const setQuery = (v: string) => { query = v; page = 0; redraw() }
+    const pickMood = (m: string) => { mood = m; recentMode = false; query = ''; page = 0; redraw(); toTop() }
+    const toggleType = async (which: 'blob' | 'meme') => {
+      if (which === 'blob') showBlob = !showBlob; else showMeme = !showMeme
+      // Both off would show nothing, so turning off the last one flips to the other.
+      if (!showBlob && !showMeme) { if (which === 'blob') showMeme = true; else showBlob = true }
+      recentMode = false; page = 0
+      try { await $.store.set(TYPES_KEY, { blob: showBlob, meme: showMeme }) } catch {}
+      redraw()
+    }
+    const goPage = (p: number) => { page = Math.max(0, Math.min(pages - 1, p)); redraw(); toTop() }
 
-    const cell = (s: Sticker, live: boolean) => {
-      const b64 = live ? (thumbs.get(s.file) ?? '') : ''
-      return (
-        <Box key={`cell-${s.file}`} flexDirection="column" alignItems="center" flexGrow={1} flexShrink={1} width={pct} minWidth={0}>
-          {Svg
-            ? <Svg alt={s.name} width={SIZE} height={SIZE}
-                source={b64
-                  ? `<svg xmlns="http://www.w3.org/2000/svg" width="${SIZE}" height="${SIZE}" viewBox="0 0 ${SIZE} ${SIZE}"><image href="data:image/webp;base64,${b64}" width="${SIZE}" height="${SIZE}" preserveAspectRatio="xMidYMid meet"/></svg>`
-                  : BLANK} />
-            : <Text dimColor>{s.name}</Text>}
-          <Box flexDirection={stackButtons ? 'column' : 'row'} alignItems="center" gap={stackButtons ? 0 : 1}>
-            <Button key={`send-${s.file}`} label="Send" onPress={() => send(s)} />
-            <Button key={`add-${s.file}`} label="Add" dimColor onPress={() => add(s)} />
-          </Box>
-        </Box>
-      )
+    const picture = (s: Sticker) => {
+      const b64 = thumbs.get(s.file) ?? ''
+      if (!Svg || !b64) return <Text dimColor>{s.name}</Text>
+      return <Svg alt={s.name} width={SIZE} height={SIZE}
+        source={`<svg xmlns="http://www.w3.org/2000/svg" width="${SIZE}" height="${SIZE}" viewBox="0 0 ${SIZE} ${SIZE}"><image href="data:image/webp;base64,${b64}" width="${SIZE}" height="${SIZE}" preserveAspectRatio="xMidYMid meet"/></svg>`} />
     }
 
-    const rows = Array.from({ length: Math.ceil(shown.length / COLS) }, (_, r) => shown.slice(r * COLS, r * COLS + COLS))
-    rowCount = rows.length
-    if (firstRow > Math.max(0, rowCount - WIN)) firstRow = Math.max(0, rowCount - WIN)
+    const cell = (s: Sticker) => (
+      <Box key={`cell-${s.file}`} flexDirection="column" alignItems="center" flexGrow={1} flexShrink={1} width={pct} minWidth={0}>
+        {picture(s)}
+        <Box flexDirection={stackButtons ? 'column' : 'row'} alignItems="center" gap={stackButtons ? 0 : 1}>
+          <Button key={`send-${s.file}`} label="Send" onPress={() => send(s)} />
+          <Button key={`add-${s.file}`} label="Add" dimColor onPress={() => add(s)} />
+        </Box>
+      </Box>
+    )
 
-    // Only categories that actually hold stickers get a chip.
-    const used = new Set(all.map(s => s.cat))
-    const chips = (GROUPS.find(g => g.id === group)?.cats ?? []).filter(([full]) => used.has(full))
+    const rows = Array.from({ length: Math.ceil(onPage.length / COLS) }, (_, r) => onPage.slice(r * COLS, r * COLS + COLS))
+
+    // Only moods that hold stickers of the kinds switched on get a chip.
+    const usedMoods = new Set(index.filter(typeOk).map(x => x.mood))
+    const chips = MOODS.filter(([id]) => usedMoods.has(id))
+
+    const pager = (where: string) => pages > 1 ? (
+      <Box key={`pager-${where}`} flexDirection="row" alignItems="center" gap={1}>
+        <Button key={`prev-${where}`} label="‹ Back" dimColor={page === 0} onPress={() => goPage(page - 1)} />
+        <Text dimColor>Page {page + 1} of {pages}</Text>
+        <Button key={`next-${where}`} label="More ›" dimColor={page >= pages - 1} onPress={() => goPage(page + 1)} />
+      </Box>
+    ) : null
 
     return (
       <Box flexDirection="column" gap={1}>
         <Box flexDirection="row" alignItems="center" gap={1}>
           <Box flexGrow={1} flexShrink={1} minWidth={0}>
-            <Input key="search" placeholder="Search: lol, sad cat, pizza, gn" value={query} submitLabel="search" autoFocus
+            <Input key="search" placeholder="Search: lol, sad cat, pizza, gn, side eye" value={query} submitLabel="search" autoFocus
               onInput={(v: string) => setQuery(v)}
               onSubmit={(v: string) => setQuery(v)} />
           </Box>
           {searching ? <Button key="clear-search" label="Clear" dimColor onPress={() => setQuery('')} /> : null}
         </Box>
-        <Box flexDirection="row" gap={1}>
-          {TABS.map(([id, label]) => (
-            <Button key={`group-${id}`} label={label}
-              {...(!searching && group === id ? { variant: 'primary' } : { dimColor: searching })}
-              onPress={() => { group = id; cat = 'all'; query = ''; firstRow = 0; redraw() }} />
-          ))}
+        <Box flexDirection="row" flexWrap="wrap" gap={1}>
+          <Button key="recent" label="Recent"
+            {...(recentMode && !searching ? { variant: 'primary' } : { dimColor: true })}
+            onPress={() => { recentMode = true; query = ''; page = 0; redraw() }} />
+          <Button key="type-blob" label={showBlob ? '✓ Hamsters' : 'Hamsters'}
+            {...(showBlob ? { variant: 'secondary' } : { dimColor: true })}
+            onPress={() => toggleType('blob')} />
+          <Button key="type-meme" label={showMeme ? '✓ Memes' : 'Memes'}
+            {...(showMeme ? { variant: 'secondary' } : { dimColor: true })}
+            onPress={() => toggleType('meme')} />
         </Box>
-        {!searching && group !== 'recent' && (
-          <Box flexDirection="row" flexWrap="wrap" gap={1}>
-            {[['all', 'All'] as [string, string], ...chips].map(([full, short]) => (
-              <Button key={`cat-${group}-${short}`} label={short} dimColor={cat !== full}
-                {...(cat === full ? { variant: 'secondary' } : {})}
-                onPress={() => pick(full)} />
-            ))}
-          </Box>
-        )}
-        {searching && shown.length > 0 && <Text dimColor>{shown.length} match{shown.length === 1 ? '' : 'es'}, best first</Text>}
+        <Box flexDirection="row" flexWrap="wrap" gap={1}>
+          {[['all', 'All'] as [string, string], ...chips.map(([id, label]) => [id, label] as [string, string])].map(([id, label]) => {
+            const on = !searching && !recentMode && mood === id
+            return <Button key={`mood-${id}`} label={label} dimColor={!on}
+              {...(on ? { variant: 'secondary' } : {})}
+              onPress={() => pickMood(id)} />
+          })}
+        </Box>
+        {searching && shown.length > 0 && !loose && <Text dimColor>{shown.length} match{shown.length === 1 ? '' : 'es'}, best first</Text>}
+        {searching && shown.length > 0 && loose && <Text dimColor>Nothing has all of "{query.trim()}", so here's the closest</Text>}
         {searching && shown.length === 0 && <Text dimColor>Nothing matches "{query.trim()}". Try a feeling like happy, tired or sus.</Text>}
-        {!searching && group === 'recent' && shown.length === 0 && <Text dimColor>Stickers you send show up here.</Text>}
+        {!searching && recentMode && shown.length === 0 && <Text dimColor>Stickers you send show up here.</Text>}
         {rows.map((row, r) => (
           <Box key={`row-${r}`} flexDirection="row" gap={1}>
-            {row.map(st => cell(st, r >= firstRow && r < firstRow + WIN))}
+            {row.map(st => cell(st))}
             {Array.from({ length: COLS - row.length }, (_, k) => (
               <Box key={`pad-${r}-${k}`} flexGrow={1} flexShrink={1} width={pct} minWidth={0} />
             ))}
           </Box>
         ))}
+        {pager('bottom')}
       </Box>
     )
-  })
-
-  on('ui.scroll', async ($, e, next) => {
-    if (e.requestId === PANE && rowCount > WIN) {
-      const top = Math.max(0, Math.min(1, (e.offset) / Math.max(1, e.contentRows)))
-      const want = Math.max(0, Math.min(rowCount - WIN, Math.floor(top * rowCount) - 3))
-      if (Math.abs(want - firstRow) >= 2 || (want === 0 && firstRow !== 0) || (want === rowCount - WIN && firstRow !== want)) {
-        firstRow = want
-        $.ui.invalidate('ui.render')
-      }
-    }
-    return next(e)
   })
 
   on('ui.render', { component: 'UserMessage' }, async ($, e, next) => {
